@@ -2,6 +2,7 @@
 import base64
 import io
 import os
+import subprocess
 import sys
 import threading
 
@@ -43,9 +44,129 @@ def message(text, error=False):
     print(text, file=sys.stderr if error else sys.stdout)
 
 
+# --- look ----------------------------------------------------------------------
+# Plain desktop dialog colours, light or dark like the system. No rounded cards, no gradients.
+
+LIGHT = {"bg": "#f0f0f0", "fg": "#000000", "muted": "#5c5c5c", "button": "#e1e1e1", "hover": "#e5f1fb",
+         "press": "#cce4f7", "border": "#adadad", "focus": "#0078d7", "trough": "#e6e6e6",
+         "accent": "#005fb8", "on_accent": "#ffffff", "accent_hover": "#1a73c7", "preview": "#202020"}
+DARK = {"bg": "#202020", "fg": "#f2f2f2", "muted": "#a9a9a9", "button": "#333333", "hover": "#3e3e3e",
+        "press": "#2a2a2a", "border": "#565656", "focus": "#4c9be8", "trough": "#2c2c2c",
+        "accent": "#1f6fc0", "on_accent": "#ffffff", "accent_hover": "#3584d1", "preview": "#111111"}
+
+
+def _ask(cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=1.5).stdout.strip().lower()
+    except Exception:
+        return ""
+
+
+def system_is_dark():
+    """Follows the desktop's own light or dark setting. CONVERTA_THEME=dark|light overrides it."""
+    forced = os.environ.get("CONVERTA_THEME", "").lower()
+    if forced in ("dark", "light"):
+        return forced == "dark"
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+                return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
+        except OSError:
+            return False
+    if "dark" in os.environ.get("GTK_THEME", "").lower():
+        return True
+    # the desktop portal answers for GNOME, KDE and most others: 1 means prefer dark
+    answer = _ask(["gdbus", "call", "--session", "--dest", "org.freedesktop.portal.Desktop",
+                   "--object-path", "/org/freedesktop/portal/desktop",
+                   "--method", "org.freedesktop.portal.Settings.Read", "org.freedesktop.appearance", "color-scheme"])
+    if "uint32 1" in answer:
+        return True
+    if "uint32 2" in answer:
+        return False
+    if "dark" in _ask(["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"]):
+        return True
+    if "dark" in _ask(["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"]):
+        return True
+    try:
+        # KDE without the portal: read the window background from kdeglobals
+        with open(os.path.expanduser("~/.config/kdeglobals"), encoding="utf-8") as f:
+            section = ""
+            for line in f:
+                line = line.strip()
+                if line.startswith("["):
+                    section = line
+                elif section == "[Colors:Window]" and line.startswith("BackgroundNormal="):
+                    r, g, b = (int(x) for x in line.split("=", 1)[1].split(",")[:3])
+                    return (r * 299 + g * 587 + b * 114) / 1000 < 128
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def _style(root, dark):
+    from tkinter import ttk
+
+    c = DARK if dark else LIGHT
+    root.palette = c
+    style = ttk.Style(root)
+    if sys.platform == "win32" and not dark:
+        # the native Windows look is fine in light mode, only the muted text needs a colour
+        style.configure("Muted.TLabel", foreground=c["muted"])
+        style.configure("Accent.TButton", font=_bold_font(root, 0))
+        return
+    style.theme_use("clam")  # the only built-in theme whose colours can all be set
+    root.configure(background=c["bg"])
+    for name, value in (("background", c["bg"]), ("foreground", c["fg"]), ("activeBackground", c["hover"]),
+                        ("activeForeground", c["fg"]), ("selectBackground", c["accent"]),
+                        ("selectForeground", c["on_accent"]), ("highlightBackground", c["bg"]),
+                        ("highlightColor", c["focus"]), ("troughColor", c["trough"]), ("insertBackground", c["fg"])):
+        root.option_add("*" + name, value)  # plain tk widgets, like the message boxes on Linux
+    style.configure(".", background=c["bg"], foreground=c["fg"], bordercolor=c["border"], darkcolor=c["bg"],
+                    lightcolor=c["bg"], troughcolor=c["trough"], focuscolor=c["focus"],
+                    selectbackground=c["accent"], selectforeground=c["on_accent"], fieldbackground=c["bg"])
+    style.configure("Muted.TLabel", foreground=c["muted"])
+    style.configure("TButton", background=c["button"], bordercolor=c["border"], lightcolor=c["button"],
+                    darkcolor=c["button"], padding=(12, 5), anchor="center")
+    style.map("TButton",
+              background=[("disabled", c["bg"]), ("pressed", c["press"]), ("active", c["hover"])],
+              lightcolor=[("pressed", c["press"]), ("active", c["hover"])],
+              darkcolor=[("pressed", c["press"]), ("active", c["hover"])],
+              bordercolor=[("focus", c["focus"]), ("active", c["focus"])],
+              foreground=[("disabled", c["muted"])])
+    style.configure("Accent.TButton", background=c["accent"], foreground=c["on_accent"], bordercolor=c["accent"],
+                    lightcolor=c["accent"], darkcolor=c["accent"], font=_bold_font(root, 0))
+    style.map("Accent.TButton",
+              background=[("pressed", c["accent"]), ("active", c["accent_hover"])],
+              lightcolor=[("active", c["accent_hover"])], darkcolor=[("active", c["accent_hover"])],
+              bordercolor=[("focus", c["fg"]), ("active", c["accent_hover"])])
+    style.configure("Horizontal.TProgressbar", background=c["accent"], troughcolor=c["trough"],
+                    bordercolor=c["border"], lightcolor=c["accent"], darkcolor=c["accent"])
+    style.configure("Horizontal.TScale", background=c["button"], troughcolor=c["trough"],
+                    bordercolor=c["border"], lightcolor=c["button"], darkcolor=c["button"])
+    style.map("Horizontal.TScale", background=[("active", c["hover"])])
+    style.configure("TSeparator", background=c["border"])
+
+
+def _dark_title_bar(root):
+    """Windows draws the title bar itself, so ask it for the dark one."""
+    import ctypes
+
+    try:
+        root.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        on = ctypes.c_int(1)
+        for attribute in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE, and its number on older Windows 10
+            if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(on), ctypes.sizeof(on)) == 0:
+                break
+    except Exception:
+        pass
+
+
 def _new_root(title):
     import tkinter as tk
-    from tkinter import ttk
 
     if sys.platform == "win32":
         import ctypes
@@ -57,23 +178,34 @@ def _new_root(title):
     root = tk.Tk()
     root.title(title)
     root.resizable(False, False)
+    dark = system_is_dark()
     try:
         if sys.platform == "win32":
             root.iconbitmap(asset("converta.ico"))
         else:
             root.iconphoto(True, tk.PhotoImage(file=asset("converta.png")))
-            ttk.Style(root).theme_use("clam")  # Tk's default Linux theme looks dated
     except Exception:
         pass
+    try:
+        _style(root, dark)
+    except Exception:
+        root.palette = LIGHT
+    if dark and sys.platform == "win32":
+        _dark_title_bar(root)
     return root
 
 
-def _bold(root):
+def _bold_font(root, grow):
     from tkinter import font
 
     bold = font.nametofont("TkDefaultFont", root=root).copy()
-    bold.configure(weight="bold", size=abs(bold.cget("size")) + 1)
+    size = bold.cget("size")  # negative means pixels, keep the unit
+    bold.configure(weight="bold", size=size + grow if size > 0 else size - grow)
     return bold
+
+
+def _bold(root):
+    return _bold_font(root, 1)
 
 
 def _center(root):
@@ -119,7 +251,7 @@ def run_jobs(jobs, show_window):
     frame.pack()
     title = ttk.Label(frame, font=_bold(root), width=48)
     title.pack(anchor="w")
-    name = ttk.Label(frame, foreground="gray", width=48)
+    name = ttk.Label(frame, style="Muted.TLabel", width=48)
     name.pack(anchor="w", pady=(2, 10))
     bar = ttk.Progressbar(frame, length=380, maximum=1000)
     bar.pack()
@@ -203,7 +335,7 @@ class AnimationFrames:
         return self.img.convert("RGBA")
 
     def describe(self, i):
-        return tr(f"Frame {i + 1} of {self.count}", f"Frame {i + 1} von {self.count}")
+        return tr(f"Frame {i + 1} of {self.count}", f"Bild {i + 1} von {self.count}")
 
 
 class VideoFrames:
@@ -266,11 +398,11 @@ def pick_frame(path, target_label):
     ttk.Label(frame, text=os.path.basename(path), font=_bold(root)).pack(anchor="w")
     ttk.Label(frame, text=tr(f"Choose the picture to save as {target_label}.",
                              f"Wähle das Bild, das als {target_label} gespeichert wird."),
-              foreground="gray").pack(anchor="w", pady=(2, 10))
+              style="Muted.TLabel").pack(anchor="w", pady=(2, 10))
 
     # a blank image first, so width and height count pixels instead of characters
     state_blank = tk.PhotoImage(master=root, width=1, height=1)
-    canvas = tk.Label(frame, image=state_blank, background="#202020",
+    canvas = tk.Label(frame, image=state_blank, background=root.palette["preview"], borderwidth=0,
                       width=PREVIEW_MAX[0], height=PREVIEW_MAX[1])
     canvas.pack()
 
@@ -329,7 +461,7 @@ def pick_frame(path, target_label):
     buttons.pack(fill="x", pady=(14, 0))
     ttk.Button(buttons, text=tr("Cancel", "Abbrechen"), command=root.destroy).pack(side="right")
     ttk.Button(buttons, text=tr(f"Save as {target_label}", f"Als {target_label} speichern"),
-               command=save).pack(side="right", padx=(0, 8))
+               style="Accent.TButton", command=save).pack(side="right", padx=(0, 8))
 
     root.bind("<Left>", lambda e: step(-1))
     root.bind("<Right>", lambda e: step(1))
@@ -355,21 +487,46 @@ def shared_targets(files):
     return [t for t in lists[0] if all(t in other for other in lists)]
 
 
+def target_sections(files):
+    """The shared targets, split where the context menu has its separator lines."""
+    shared = set(shared_targets(files))
+    sections, current = [], []
+    for t in targets_for(os.path.splitext(files[0])[1].lower()):
+        if t is SEP:
+            if current:
+                sections.append(current)
+            current = []
+        elif t in shared:
+            current.append(t)
+    if current:
+        sections.append(current)
+    return sections
+
+
+SECTION_TITLES = {
+    ("video", 1): ("Just the audio", "Nur der Ton"),
+    ("video", 2): ("One frame as a picture", "Ein Einzelbild"),
+    ("pdf", 1): ("Every page as a picture", "Jede Seite als Bild"),
+    ("image", 1): ("Document", "Dokument"),
+    ("image", 2): ("Video", "Video"),
+}
+
+
 def pick_target(files):
     """Format window for "Open with" and the scripts menu. Returns a target, or None."""
     from tkinter import ttk
 
-    targets = shared_targets(files)
-    if not targets:
+    sections = target_sections(files)
+    if not sections:
         return None
     root = _new_root(APP_NAME)
-    frame = ttk.Frame(root, padding=16)
+    frame = ttk.Frame(root, padding=(18, 16, 18, 16))
     frame.pack()
     header = os.path.basename(files[0]) if len(files) == 1 else tr(f"{len(files)} files",
                                                                    f"{len(files)} Dateien")
     ttk.Label(frame, text=header, font=_bold(root)).grid(row=0, column=0, columnspan=4, sticky="w")
-    ttk.Label(frame, text=tr("Convert to:", "Umwandeln in:"), foreground="gray").grid(
-        row=1, column=0, columnspan=4, sticky="w", pady=(2, 10))
+    ttk.Label(frame, text=tr("Convert to:", "Umwandeln in:"), style="Muted.TLabel").grid(
+        row=1, column=0, columnspan=4, sticky="w", pady=(2, 8))
     chosen = {}
 
     def choose(target):
@@ -377,14 +534,26 @@ def pick_target(files):
         root.destroy()
 
     group = group_of(files[0])
-    for i, target in enumerate(targets):
-        # a still image from a video is different from converting it: keep that visible
-        text = LABELS[target]
-        if group == "video" and target in ("png", "jpg"):
-            text = menu_label(group, target)
-        ttk.Button(frame, text=text, command=lambda t=target: choose(t)).grid(
-            row=2 + i // 4, column=i % 4, padx=3, pady=3, sticky="ew")
+    row, first = 2, None
+    for n, section in enumerate(sections):
+        if n:
+            ttk.Separator(frame).grid(row=row, column=0, columnspan=4, sticky="ew", pady=(10, 6))
+            row += 1
+            title = SECTION_TITLES.get((group, n))
+            if title:
+                ttk.Label(frame, text=tr(*title), style="Muted.TLabel").grid(
+                    row=row, column=0, columnspan=4, sticky="w", pady=(0, 4))
+                row += 1
+        for i, target in enumerate(section):
+            button = ttk.Button(frame, text=LABELS[target], width=14, command=lambda t=target: choose(t))
+            button.grid(row=row + i // 4, column=i % 4, padx=3, pady=3, sticky="ew")
+            button.bind("<Return>", lambda e, t=target: choose(t))
+            first = first or button
+        row += (len(section) + 3) // 4
+    ttk.Button(frame, text=tr("Cancel", "Abbrechen"), command=root.destroy).grid(
+        row=row, column=3, sticky="ew", padx=3, pady=(14, 0))
     root.bind("<Escape>", lambda e: root.destroy())
     _center(root)
+    first.focus_set()
     root.mainloop()
     return chosen.get("target")
