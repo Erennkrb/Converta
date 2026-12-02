@@ -49,8 +49,13 @@ cp assets/converta.png "$APPDIR/converta.png"
 curl -fsSL -o build/linux/appimagetool \
   "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$ARCH.AppImage"
 chmod +x build/linux/appimagetool
-ARCH=$ARCH build/linux/appimagetool --appimage-extract-and-run "$APPDIR" \
-  "$OUT/Converta-$VERSION-$ARCH.AppImage"
+# update information: AppImageUpdate looks for the .zsync file in the latest GitHub release
+ARCH=$ARCH build/linux/appimagetool --appimage-extract-and-run \
+  -u "gh-releases-zsync|Erennkrb|Converta|latest|Converta-*-$ARCH.AppImage.zsync" \
+  "$APPDIR" "$OUT/Converta-$VERSION-$ARCH.AppImage"
+mv Converta-$VERSION-$ARCH.AppImage.zsync "$OUT/" 2>/dev/null || true
+test -f "$OUT/Converta-$VERSION-$ARCH.AppImage.zsync"
+grep -aq "gh-releases-zsync|Erennkrb|Converta" "$OUT/Converta-$VERSION-$ARCH.AppImage"
 
 # --- .deb and .rpm
 curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/nfpm_${NFPM_VERSION}_Linux_$NFPM_ASSET.tar.gz" \
