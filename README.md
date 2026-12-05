@@ -3,7 +3,7 @@
   <img alt="Converta" src="assets/banner-light.gif">
 </picture>
 
-**[converta.erenk.de](https://converta.erenk.de)** · [Download](https://github.com/Erennkrb/Converta/releases) · [Setup](#setup) · [Help](#help) · **[appimage.github.io](https://appimage.github.io/Converta/))**
+**[converta.erenk.de](https://converta.erenk.de)** · [Download](https://github.com/Erennkrb/Converta/releases) · [Setup](#setup) · [Help](#help) · [appimage.github.io](https://appimage.github.io/Converta/)
 
 You save a photo from the internet and it turns out to be a WEBP file. Your editing software won't open it, the upload form you need it for won't accept it, and suddenly you're looking for an online converter that wants your email address before it gives your own picture back.
 
